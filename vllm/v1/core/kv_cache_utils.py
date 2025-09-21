@@ -1024,6 +1024,7 @@ def get_kv_cache_config_from_groups(vllm_config: VllmConfig,
             num_blocks=1,
             kv_cache_tensors=[],
             kv_cache_groups=kv_cache_groups,
+            kv_bytes_per_block=0,
         )
 
     # Determine how model runners should initialize the KV cache tensors.
@@ -1032,16 +1033,19 @@ def get_kv_cache_config_from_groups(vllm_config: VllmConfig,
         # Special case: all layers have the same type of KV cache but with
         # different hidden size. Allocate different amount of memory for each
         # layer based on its hidden size.
-        num_blocks = available_memory // kv_cache_groups[
-            0].kv_cache_spec.page_size_bytes
+        group_spec: UniformTypeKVCacheSpecs = (
+            kv_cache_groups[0].kv_cache_spec)  # type: ignore[assignment]
+        total_page_size = group_spec.page_size_bytes
+        num_blocks = available_memory // total_page_size
         num_blocks = may_override_num_blocks(vllm_config, num_blocks)
-        per_layer_specs = kv_cache_groups[0].kv_cache_spec.kv_cache_specs
+        per_layer_specs = group_spec.kv_cache_specs
         kv_cache_tensors = [
             KVCacheTensor(size=per_layer_specs[layer_name].page_size_bytes *
                           num_blocks,
                           shared_by=[layer_name])
             for layer_name in kv_cache_groups[0].layer_names
         ]
+        kv_bytes_per_block = total_page_size
     else:
         # General case:
         # We will have group_size memory pools, each is shared by one layer from
@@ -1066,11 +1070,13 @@ def get_kv_cache_config_from_groups(vllm_config: VllmConfig,
             kv_cache_tensors.append(
                 KVCacheTensor(size=page_size * num_blocks,
                               shared_by=shared_by))
+        kv_bytes_per_block = len(kv_cache_tensors) * page_size
 
     kv_cache_config = KVCacheConfig(
         num_blocks=num_blocks,
         kv_cache_tensors=kv_cache_tensors,
         kv_cache_groups=kv_cache_groups,
+        kv_bytes_per_block=kv_bytes_per_block,
     )
 
     min_block_size = min(
@@ -1284,7 +1290,12 @@ def get_kv_cache_configs(vllm_config: VllmConfig,
     # first `num_blocks` blocks of the tensor.
     min_num_blocks = min(kv_cache_config.num_blocks
                          for kv_cache_config in kv_cache_configs)
+    kv_bytes_per_block = sum([
+        kv_cache_config.kv_bytes_per_block
+        for kv_cache_config in kv_cache_configs
+    ])
     for kv_cache_config in kv_cache_configs:
         kv_cache_config.num_blocks = min_num_blocks
+        kv_cache_config.kv_bytes_per_block = kv_bytes_per_block
 
     return kv_cache_configs

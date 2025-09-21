@@ -201,7 +201,13 @@ class EngineCore:
         scheduler_kv_cache_config = generate_scheduler_kv_cache_config(
             kv_cache_configs)
         num_gpu_blocks = scheduler_kv_cache_config.num_blocks
-        num_cpu_blocks = 0
+        # Determine CPU swap blocks based on configured swap space.
+        if scheduler_kv_cache_config.kv_bytes_per_block == 0:
+            num_cpu_blocks = 0
+        else:
+            num_cpu_blocks = (
+                int(vllm_config.cache_config.swap_space_bytes) //
+                scheduler_kv_cache_config.kv_bytes_per_block)
 
         # Initialize kv cache and warmup the execution
         self.model_executor.initialize_from_config(kv_cache_configs)
